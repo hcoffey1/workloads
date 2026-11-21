@@ -85,6 +85,9 @@ struct options {
     /* hot-set change: 0 = off; else steady-state window (s) for the reshuffle trigger */
     double reshuffle_steady_window_s;
     double post_recover_s;
+    double hold_s; /* run this long after steady before changing the hot set */
+    uint64_t steady_tol_pages;   /* 0: n / 1000 */
+    uint64_t steady_trend_pages; /* 0: no trend check */
     double placement_interval_s;
     const char *placement_dump; /* NULL: off; else per-poll rank-ordered node-0 flags */
 };
@@ -815,11 +818,13 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
             next[r] = (uint32_t)(n - 1 - r);
     }
 
-    const uint64_t t0 = now_ns(), tol = n / 1000 ? n / 1000 : 1;
+    const uint64_t t0 = now_ns(), tol = o->steady_tol_pages ? o->steady_tol_pages : (n / 1000 ? n / 1000 : 1);
+    printf("[STEADY] window_s=%.0f tol_pages=%" PRIu64 " trend_pages=%" PRIu64 " hold_s=%.0f\n", o->reshuffle_steady_window_s,
+           tol, o->steady_trend_pages, o->hold_s);
     const struct timespec iv = {(time_t)o->placement_interval_s,
                                 (long)(fmod(o->placement_interval_s, 1.0) * 1e9)};
     uint64_t last_acc = 0, last_ns = t0, k = 0;
-    double pre_wfast = 0.0, t_rec = 0.0;
+    double pre_wfast = 0.0, t_rec = 0.0, t_steady = -1.0; /* t_steady < 0: not yet steady */
     while (!sh->stop) {
         nanosleep(&iv, NULL);
         const uint64_t now = now_ns();
@@ -860,23 +865,36 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
         last_ns = now;
 
         hist[k++ % win] = c0;
-        if (phase == 0 && k >= win && c0 > 0) {
+        if (phase == 0 && t_steady < 0 && k >= win && c0 > 0) {
             uint64_t lo = UINT64_MAX, hi = 0;
             for (size_t j = 0; j < win; j++) {
                 lo = hist[j] < lo ? hist[j] : lo;
                 hi = hist[j] > hi ? hist[j] : hi;
             }
-            if (hi - lo <= tol) {
+            /* No-trend check: |mean(newest half) - mean(oldest half)| of the window, so a slow fill doesn't pass. */
+            double old_sum = 0, new_sum = 0;
+            const size_t h = win / 2;
+            for (size_t j = 0; j < h; j++) {
+                old_sum += (double)hist[(k + j) % win];
+                new_sum += (double)hist[(k + win - h + j) % win];
+            }
+            const int flat = !o->steady_trend_pages || fabs(new_sum - old_sum) / (double)h <= (double)o->steady_trend_pages;
+            if (hi - lo <= tol && flat) {
+                printf("[EVENT] steady t=%.1f node0=%" PRIu64 " wfast=%.4f hot_fast=%.4f\n", t, c0, wf,
+                       (double)hotf / (double)sh->hot_n);
+                t_steady = t;
+            }
+        }
+        if (phase == 0 && t_steady >= 0) {
+            if (t - t_steady >= o->hold_s) { /* --hold-s after steady, then change the hot set */
                 struct timespec wall;
                 clock_gettime(CLOCK_REALTIME, &wall);
                 pre_wfast = wf;
                 __atomic_store_n(&sh->perm, next, __ATOMIC_RELEASE);
                 next = NULL; /* workers own it now; main frees it after join */
-                printf("[EVENT] steady t=%.1f node0=%" PRIu64 " wfast=%.4f hot_fast=%.4f\n", t, c0, wf,
-                       (double)hotf / (double)sh->hot_n);
-                printf("[EVENT] reshuffle t=%.1f wall_epoch=%.3f layout=%s\n", t,
+                printf("[EVENT] reshuffle t=%.1f wall_epoch=%.3f layout=%s wfast=%.4f\n", t,
                        (double)wall.tv_sec + (double)wall.tv_nsec / 1e9,
-                       o->shuffle ? "new_shuffle" : "inverted");
+                       o->shuffle ? "new_shuffle" : "inverted", wf);
                 phase = 1;
             }
         } else if (phase == 1 && wf >= pre_wfast - 0.005) {
@@ -891,7 +909,7 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
     }
     if (phase < 2)
         printf("[EVENT] end t=%.1f phase=%d (hit --duration-s before %s)\n", (double)(now_ns() - t0) / 1e9,
-               phase, phase == 0 ? "steady state" : "recovery");
+               phase, phase == 0 ? (t_steady >= 0 ? "the hot-set change" : "steady state") : "recovery");
 out:
     if (dump && fclose(dump)) {
         perror("placement dump");
@@ -994,6 +1012,12 @@ static void usage(const char *prog)
             "                       buffer for W s, swap in a new rank->page shuffle (new hot set);\n"
             "                       with --no-shuffle, invert the layout instead (hot end becomes cold).\n"
             "                       Logs [PLACEMENT]/[EVENT] lines; --duration-s stays the hard cap\n"
+            "  --steady-tol-pages N  Steady when the window's node-0 range is <= N pages (default: 0.1%% of\n"
+            "                       the buffer)\n"
+            "  --steady-trend-pages N  Also require |mean(newest half) - mean(oldest half)| of the window\n"
+            "                       <= N pages, so a slow fill is not steady (default: off)\n"
+            "  --hold-s H           Run H s after steady state is declared, then change the hot set\n"
+            "                       (default: 0)\n"
             "  --post-recover-s P   After the access-weighted fast-tier hit share is back within\n"
             "                       0.5 points of its pre-change value, run P more s (default: 300)\n"
             "  --placement-interval-s I  Placement sampling interval (default: 2)\n"
@@ -1172,6 +1196,12 @@ int main(int argc, char **argv)
             o.pin = 0;
         } else if (!strcmp(a, "--reshuffle-on-steady")) {
             bad = !v || parse_dbl(v, &o.reshuffle_steady_window_s) || o.reshuffle_steady_window_s <= 0, i++;
+        } else if (!strcmp(a, "--steady-tol-pages")) {
+            bad = !v || parse_u64(v, &o.steady_tol_pages), i++;
+        } else if (!strcmp(a, "--steady-trend-pages")) {
+            bad = !v || parse_u64(v, &o.steady_trend_pages), i++;
+        } else if (!strcmp(a, "--hold-s")) {
+            bad = !v || parse_dbl(v, &o.hold_s) || o.hold_s < 0, i++;
         } else if (!strcmp(a, "--post-recover-s")) {
             bad = !v || parse_dbl(v, &o.post_recover_s) || o.post_recover_s < 0, i++;
         } else if (!strcmp(a, "--placement-interval-s")) {

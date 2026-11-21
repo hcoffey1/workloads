@@ -43,6 +43,10 @@ config_zipf_bench(){
     [[ -n "${ZIPF_BENCH_RESHUFFLE_ON_STEADY:-}" ]] && zipf_bench_args+=" --reshuffle-on-steady ${ZIPF_BENCH_RESHUFFLE_ON_STEADY}"
     [[ -n "${ZIPF_BENCH_POST_RECOVER_S:-}" ]] && zipf_bench_args+=" --post-recover-s ${ZIPF_BENCH_POST_RECOVER_S}"
     [[ -n "${ZIPF_BENCH_PLACEMENT_INTERVAL_S:-}" ]] && zipf_bench_args+=" --placement-interval-s ${ZIPF_BENCH_PLACEMENT_INTERVAL_S}"
+    # Steady test overrides (pages) and a hold at steady state before the hot-set change (s).
+    [[ -n "${ZIPF_BENCH_STEADY_TOL_PAGES:-}" ]] && zipf_bench_args+=" --steady-tol-pages ${ZIPF_BENCH_STEADY_TOL_PAGES}"
+    [[ -n "${ZIPF_BENCH_STEADY_TREND_PAGES:-}" ]] && zipf_bench_args+=" --steady-trend-pages ${ZIPF_BENCH_STEADY_TREND_PAGES}"
+    [[ -n "${ZIPF_BENCH_HOLD_S:-}" ]] && zipf_bench_args+=" --hold-s ${ZIPF_BENCH_HOLD_S}"
     return 0
 }
 
