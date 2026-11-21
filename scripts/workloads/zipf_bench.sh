@@ -47,6 +47,9 @@ config_zipf_bench(){
     [[ -n "${ZIPF_BENCH_STEADY_TOL_PAGES:-}" ]] && zipf_bench_args+=" --steady-tol-pages ${ZIPF_BENCH_STEADY_TOL_PAGES}"
     [[ -n "${ZIPF_BENCH_STEADY_TREND_PAGES:-}" ]] && zipf_bench_args+=" --steady-trend-pages ${ZIPF_BENCH_STEADY_TREND_PAGES}"
     [[ -n "${ZIPF_BENCH_HOLD_S:-}" ]] && zipf_bench_args+=" --hold-s ${ZIPF_BENCH_HOLD_S}"
+    # Repeated inversions: STARTUP,IxN+H,... (see zipf_bench --help); replaces --reshuffle-on-steady.
+    [[ -n "${ZIPF_BENCH_OSCILLATE:-}" ]] && zipf_bench_args+=" --oscillate ${ZIPF_BENCH_OSCILLATE}"
+    [[ "${ZIPF_BENCH_OSCILLATE_SHUFFLE:-0}" == "1" ]] && zipf_bench_args+=" --oscillate-shuffle"  # fresh shuffle per change
     return 0
 }
 

@@ -57,6 +57,18 @@
 enum { EV_L3_MISS = 0 };
 static const char *const ev_names[NEVENTS] = {"l3_miss"};
 
+#define OSC_MAX_ROUNDS 64
+struct osc_round {
+    double interval_s, hold_s; /* invert every interval_s, count times; then hold the ranking hold_s */
+    int count;
+};
+struct osc {
+    double startup_s; /* first inversion this long after the start */
+    int nrounds;      /* 0: oscillation off */
+    int shuffle;      /* --oscillate-shuffle: each change is a fresh random shuffle, not an inversion */
+    struct osc_round r[OSC_MAX_ROUNDS];
+};
+
 struct options {
     size_t bytes;
     size_t page_size;
@@ -90,6 +102,7 @@ struct options {
     uint64_t steady_trend_pages; /* 0: no trend check */
     double placement_interval_s;
     const char *placement_dump; /* NULL: off; else per-poll rank-ordered node-0 flags */
+    struct osc osc;             /* --oscillate schedule */
 };
 
 /* ---------------------------------------------------------------- RNG */
@@ -574,6 +587,7 @@ struct shared {
     volatile int start;
     volatile int abort;
     volatile int stop; /* placement monitor ends the run early */
+    uint64_t t0_ns;    /* now_ns() at the start; t=0 of [PLACEMENT]/[EVENT] lines */
 };
 
 struct worker {
@@ -818,8 +832,10 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
             next[r] = (uint32_t)(n - 1 - r);
     }
 
-    const uint64_t t0 = now_ns(), tol = o->steady_tol_pages ? o->steady_tol_pages : (n / 1000 ? n / 1000 : 1);
-    printf("[STEADY] window_s=%.0f tol_pages=%" PRIu64 " trend_pages=%" PRIu64 " hold_s=%.0f\n", o->reshuffle_steady_window_s,
+    const int osc = o->osc.nrounds > 0; /* the oscillation thread owns the layout; only log placement */
+    const uint64_t t0 = sh->t0_ns, tol = o->steady_tol_pages ? o->steady_tol_pages : (n / 1000 ? n / 1000 : 1);
+    if (!osc)
+        printf("[STEADY] window_s=%.0f tol_pages=%" PRIu64 " trend_pages=%" PRIu64 " hold_s=%.0f\n", o->reshuffle_steady_window_s,
            tol, o->steady_trend_pages, o->hold_s);
     const struct timespec iv = {(time_t)o->placement_interval_s,
                                 (long)(fmod(o->placement_interval_s, 1.0) * 1e9)};
@@ -839,7 +855,7 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
             rc = -1;
             break;
         }
-        const uint32_t *perm = sh->perm; /* only this thread swaps it; NULL = identity */
+        const uint32_t *perm = __atomic_load_n(&sh->perm, __ATOMIC_ACQUIRE); /* NULL = identity */
         uint64_t c0 = 0, c1 = 0, cx = 0, hotf = 0;
         double wf = 0.0;
         for (uint64_t i = 0; i < n; i++) {
@@ -865,7 +881,7 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
         last_ns = now;
 
         hist[k++ % win] = c0;
-        if (phase == 0 && t_steady < 0 && k >= win && c0 > 0) {
+        if (!osc && phase == 0 && t_steady < 0 && k >= win && c0 > 0) {
             uint64_t lo = UINT64_MAX, hi = 0;
             for (size_t j = 0; j < win; j++) {
                 lo = hist[j] < lo ? hist[j] : lo;
@@ -907,7 +923,7 @@ static int placement_monitor(const struct options *o, struct shared *sh, struct 
         }
         fflush(stdout);
     }
-    if (phase < 2)
+    if (!osc && phase < 2)
         printf("[EVENT] end t=%.1f phase=%d (hit --duration-s before %s)\n", (double)(now_ns() - t0) / 1e9,
                phase, phase == 0 ? (t_steady >= 0 ? "the hot-set change" : "steady state") : "recovery");
 out:
@@ -922,6 +938,113 @@ out:
     free(next);
     free(hist);
     return rc;
+}
+
+/* "STARTUP,IxN+H,..." (seconds; +H optional) -> *s. 0 on success. */
+static int parse_osc(const char *str, struct osc *s)
+{
+    char *end;
+    s->nrounds = 0;
+    s->startup_s = strtod(str, &end);
+    if (end == str || !(s->startup_s >= 0))
+        return -1;
+    while (*end == ',') {
+        if (s->nrounds == OSC_MAX_ROUNDS)
+            return -1;
+        struct osc_round *r = &s->r[s->nrounds++];
+        const char *p = end + 1;
+        r->interval_s = strtod(p, &end);
+        if (end == p || !(r->interval_s > 0) || *end != 'x')
+            return -1;
+        p = end + 1;
+        long c = strtol(p, &end, 10);
+        if (end == p || c <= 0 || c > 1000000)
+            return -1;
+        r->count = (int)c;
+        r->hold_s = 0;
+        if (*end == '+') {
+            p = end + 1;
+            r->hold_s = strtod(p, &end);
+            if (end == p || !(r->hold_s >= 0))
+                return -1;
+        }
+    }
+    return *end || !s->nrounds ? -1 : 0;
+}
+
+static double osc_total_s(const struct osc *s)
+{
+    double t = s->startup_s;
+    for (int i = 0; i < s->nrounds; i++)
+        t += s->r[i].interval_s * s->r[i].count + s->r[i].hold_s;
+    return t;
+}
+
+/* Sleep until now_ns() >= deadline, waking every 100 ms to check stop; 0 if the run was stopped. */
+static int sleep_until(struct shared *sh, uint64_t deadline)
+{
+    for (uint64_t now; (now = now_ns()) < deadline;) {
+        if (sh->stop)
+            return 0;
+        const uint64_t d = deadline - now < 100000000ull ? deadline - now : 100000000ull;
+        const struct timespec ts = {0, (long)d};
+        nanosleep(&ts, NULL);
+    }
+    return !sh->stop;
+}
+
+struct osc_arg {
+    struct shared *sh;
+    const struct osc *s;
+    uint32_t *base, *inv; /* the two rankings (base NULL = identity) */
+    uint32_t **shuf;      /* --oscillate-shuffle: one fresh permutation per change, built before the start */
+};
+
+/*
+ * --oscillate: round i inverts the ranking (or, with --oscillate-shuffle, applies a fresh shuffle) at t_i, t_i + I, ..., t_i + (N-1) I, holds the last ranking I s,
+ * then H s more; then the next round. Deadlines come from the schedule, not the previous wakeup, so a slow
+ * placement poll can't make the inversions drift. Ends the run after the last hold.
+ */
+static void *run_osc(void *arg)
+{
+    struct osc_arg *a = arg;
+    struct shared *sh = a->sh;
+    double t = a->s->startup_s;
+    int inverted = 0, nchg = 0;
+    char layout[32];
+    for (int i = 0; i < a->s->nrounds; i++) {
+        const struct osc_round *r = &a->s->r[i];
+        for (int k = 0; k < r->count; k++, t += r->interval_s) {
+            if (!sleep_until(sh, sh->t0_ns + (uint64_t)(t * 1e9)))
+                return NULL;
+            inverted ^= 1;
+            /* old permutations stay allocated: a worker may still be mid-batch on one */
+            __atomic_store_n(&sh->perm, a->shuf ? a->shuf[nchg] : inverted ? a->inv : a->base, __ATOMIC_RELEASE);
+            nchg++;
+            if (a->shuf)
+                snprintf(layout, sizeof(layout), "shuffle%d", nchg);
+            else
+                snprintf(layout, sizeof(layout), "%s", inverted ? "inverted" : "original");
+            struct timespec wall;
+            clock_gettime(CLOCK_REALTIME, &wall);
+            printf("[EVENT] %s t=%.2f wall_epoch=%.3f round=%d n=%d/%d interval_s=%g layout=%s\n",
+                   a->shuf ? "shuffle" : "invert", (double)(now_ns() - sh->t0_ns) / 1e9,
+                   (double)wall.tv_sec + (double)wall.tv_nsec / 1e9, i + 1, k + 1, r->count, r->interval_s, layout);
+            fflush(stdout);
+        }
+        if (!sleep_until(sh, sh->t0_ns + (uint64_t)(t * 1e9)))
+            return NULL;
+        printf("[EVENT] hold t=%.2f round=%d hold_s=%g layout=%s\n", (double)(now_ns() - sh->t0_ns) / 1e9, i + 1,
+               r->hold_s, nchg && a->shuf ? layout : inverted ? "inverted" : "original");
+        fflush(stdout);
+        t += r->hold_s;
+    }
+    if (sleep_until(sh, sh->t0_ns + (uint64_t)(t * 1e9))) {
+        printf("[EVENT] stop t=%.2f (oscillation schedule done)\n", (double)(now_ns() - sh->t0_ns) / 1e9);
+        fflush(stdout);
+        sh->stop = 1;
+    }
+    return NULL;
 }
 
 struct prefault_arg {
@@ -1020,6 +1143,12 @@ static void usage(const char *prog)
             "                       (default: 0)\n"
             "  --post-recover-s P   After the access-weighted fast-tier hit share is back within\n"
             "                       0.5 points of its pre-change value, run P more s (default: 300)\n"
+            "  --oscillate SPEC     Instead of --reshuffle-on-steady: SPEC = STARTUP,IxN+H,... (seconds). After\n"
+            "                       STARTUP s, each round inverts the ranking (hot end <-> cold end) N times, I s\n"
+            "                       apart, keeps the last ranking I s, then holds H s; the run ends after the last\n"
+            "                       round. Logs [PLACEMENT] and [EVENT] invert/hold/stop lines\n"
+            "  --oscillate-shuffle  With --oscillate: each change applies a fresh random rank->page shuffle\n"
+            "                       (never repeats) instead of inverting ([EVENT] shuffle lines)\n"
             "  --placement-interval-s I  Placement sampling interval (default: 2)\n"
             "  --placement-dump FILE  Each poll append f64 t then one byte per Zipf rank (current\n"
             "                       shuffle): 1 if that rank's page is on node 0, else 0\n"
@@ -1196,6 +1325,10 @@ int main(int argc, char **argv)
             o.pin = 0;
         } else if (!strcmp(a, "--reshuffle-on-steady")) {
             bad = !v || parse_dbl(v, &o.reshuffle_steady_window_s) || o.reshuffle_steady_window_s <= 0, i++;
+        } else if (!strcmp(a, "--oscillate-shuffle")) {
+            o.osc.shuffle = 1;
+        } else if (!strcmp(a, "--oscillate")) {
+            bad = !v || parse_osc(v, &o.osc), i++;
         } else if (!strcmp(a, "--steady-tol-pages")) {
             bad = !v || parse_u64(v, &o.steady_tol_pages), i++;
         } else if (!strcmp(a, "--steady-trend-pages")) {
@@ -1232,8 +1365,21 @@ int main(int argc, char **argv)
         fprintf(stderr, "--reshuffle-on-steady cannot be combined with --perf-out\n");
         return 1;
     }
-    if (o.placement_dump && !(o.reshuffle_steady_window_s > 0)) {
-        fprintf(stderr, "--placement-dump needs --reshuffle-on-steady\n");
+    if (o.osc.shuffle && !o.osc.nrounds) {
+        fprintf(stderr, "--oscillate-shuffle needs --oscillate\n");
+        return 1;
+    }
+    if (o.osc.nrounds && (o.reshuffle_steady_window_s > 0 || o.perf_out)) {
+        fprintf(stderr, "--oscillate cannot be combined with --reshuffle-on-steady or --perf-out\n");
+        return 1;
+    }
+    if (o.osc.nrounds && o.duration_s < osc_total_s(&o.osc)) {
+        fprintf(stderr, "--duration-s %g is shorter than the --oscillate schedule (%g s)\n", o.duration_s,
+                osc_total_s(&o.osc));
+        return 1;
+    }
+    if (o.placement_dump && !(o.reshuffle_steady_window_s > 0) && !o.osc.nrounds) {
+        fprintf(stderr, "--placement-dump needs --reshuffle-on-steady or --oscillate\n");
         return 1;
     }
     if (o.perf_out) {
@@ -1338,6 +1484,7 @@ int main(int argc, char **argv)
            100.0 * expected_hot, o.threads, o.duration_s, o.write_mode ? "write" : "read",
            o.shuffle ? "scattered" : "contiguous");
     printf("thp: %s\n", o.thp ? "madvise(MADV_HUGEPAGE)" : "off (system default)");
+    printf("buf_base=0x%" PRIxPTR "\n", (uintptr_t)buf); /* maps tiering-system page addresses to Zipf ranks */
     if (o.pin) {
         printf("pinning: workers on cpus");
         for (int t = 0; t < o.threads; t++)
@@ -1458,10 +1605,49 @@ int main(int argc, char **argv)
     uint64_t t_start = rings ? perf_clock_now(rings[0].mp) : 0;
     static struct tstat aux0[MAX_TASKS], aux1[MAX_TASKS];
     int naux0 = task_snapshot(w, launched, aux0);
+    struct osc_arg oa = {&sh, &o.osc, perm, NULL, NULL};
+    int nchanges = 0;
+    for (int i = 0; i < o.osc.nrounds; i++)
+        nchanges += o.osc.r[i].count;
+    pthread_t osc_tid;
+    if (o.osc.nrounds) {
+        if (!(oa.inv = malloc(pages * sizeof(*oa.inv)))) {
+            perror("malloc");
+            return 1;
+        }
+        for (uint64_t r = 0; r < pages; r++) /* rank r gets rank (n-1-r)'s page */
+            oa.inv[r] = perm ? perm[pages - 1 - r] : (uint32_t)(pages - 1 - r);
+        if (o.osc.shuffle) {
+            if (!(oa.shuf = calloc((size_t)nchanges, sizeof(*oa.shuf)))) {
+                perror("calloc");
+                return 1;
+            }
+            for (int j = 0; j < nchanges; j++) {
+                if (!(oa.shuf[j] = malloc(pages * sizeof(**oa.shuf)))) {
+                    perror("malloc");
+                    return 1;
+                }
+                fill_perm(oa.shuf[j], pages, o.seed * 0x9e3779b97f4a7c15ull ^ (0x05c1ull << 32) ^ (uint64_t)(j + 1));
+            }
+        }
+        printf("[OSC] startup_s=%g rounds=%d total_s=%g change=%s\n", o.osc.startup_s, o.osc.nrounds, osc_total_s(&o.osc),
+               o.osc.shuffle ? "fresh_shuffle" : "invert");
+        for (int i = 0; i < o.osc.nrounds; i++)
+            printf("[OSC] round=%d interval_s=%g inversions=%d hold_s=%g\n", i + 1, o.osc.r[i].interval_s,
+                   o.osc.r[i].count, o.osc.r[i].hold_s);
+    }
+    sh.t0_ns = now_ns();
     sh.start = 1;
-    if (o.reshuffle_steady_window_s > 0 &&
+    if (o.osc.nrounds && pthread_create(&osc_tid, NULL, run_osc, &oa)) {
+        perror("pthread_create(oscillate)");
+        sh.stop = 1;
+        o.osc.nrounds = 0; /* nothing to join */
+    }
+    if ((o.reshuffle_steady_window_s > 0 || o.osc.nrounds) &&
         placement_monitor(&o, &sh, w, launched, o.seed ^ 0xc0ffee5eedull))
         sh.stop = 1;
+    if (o.osc.nrounds)
+        sh.stop = 1; /* monitor returned: schedule done, duration cap hit, or a poll error */
 
     uint64_t total = 0, hot = 0, max_ns = 0, sink = 0;
     for (int t = 0; t < launched; t++) {
@@ -1519,6 +1705,14 @@ int main(int argc, char **argv)
         free(rings);
     }
 
+    if (o.osc.nrounds) {
+        pthread_join(osc_tid, NULL);
+        sh.perm = perm; /* inv is freed here, not by the reshuffle path below */
+    }
+    free(oa.inv);
+    for (int j = 0; oa.shuf && j < nchanges; j++)
+        free(oa.shuf[j]);
+    free(oa.shuf);
     free(w);
     if (sh.perm != perm)
         free(sh.perm);
