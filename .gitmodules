@@ -77,6 +77,7 @@
 	path = genomics/spades
 	url = git@github.com:ablab/spades.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/megahit"]
 	path = genomics/megahit
 	url = git@github.com:voutcn/megahit.git
@@ -89,6 +90,7 @@
 	path = genomics/canu
 	url = git@github.com:marbl/canu.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/Flye"]
 	path = genomics/Flye
 	url = git@github.com:mikolmogorov/Flye.git
@@ -97,18 +99,22 @@
 	path = genomics/hifiasm
 	url = git@github.com:chhylp123/hifiasm.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/trinityrnaseq"]
 	path = genomics/trinityrnaseq
 	url = git@github.com:trinityrnaseq/trinityrnaseq.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/Jellyfish"]
 	path = genomics/Jellyfish
 	url = git@github.com:gmarcais/Jellyfish.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/KMC"]
 	path = genomics/KMC
 	url = git@github.com:refresh-bio/KMC.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/bwa"]
 	path = genomics/bwa
 	url = git@github.com:lh3/bwa.git
@@ -117,6 +123,7 @@
 	path = genomics/bwa-mem2
 	url = git@github.com:bwa-mem2/bwa-mem2.git
 	shallow = true
+	ignore = untracked
 [submodule "genomics/htslib"]
 	path = genomics/htslib
 	url = git@github.com:samtools/htslib.git
