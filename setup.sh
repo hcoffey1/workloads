@@ -11,6 +11,7 @@
 #   ./setup.sh <job> [job...]    run only the named jobs, e.g. `./setup.sh liblinear graph500`.
 #                                prereqs are skipped unless `prereqs` is named.
 #                                Job names match build_<job>() (see the run_job list at the bottom).
+#                                `genomics` stands for every tool under genomics/.
 #
 # Tunables (env overrides):
 #   MAX_PARALLEL  max number of build jobs to run at once   (default 4)
@@ -31,7 +32,11 @@ LOGDIR="${LOGDIR:-$ROOT/setup_logs}"
 SUMMARY="${SUMMARY:-$ROOT/setup_summary.log}"
 
 # Optional job filter (positional args). Empty = run everything.
-declare -a JOB_FILTER=("$@")
+GENOMICS=(spades megahit velvet canu flye hifiasm trinity jellyfish kmc bwa bwa_mem2 samtools gatk verkko)
+declare -a JOB_FILTER=()
+for _job in "$@"; do
+    if [[ "$_job" == genomics ]]; then JOB_FILTER+=("${GENOMICS[@]}"); else JOB_FILTER+=("$_job"); fi
+done
 
 mkdir -p "$LOGDIR"
 rm -f "$LOGDIR"/*.status   # clear stale results from a previous run
@@ -142,7 +147,10 @@ prereqs() {
         libevent-dev maven \
         autoconf automake libtool \
         libdb-dev libdb++-dev `# Silo (autotools + Berkeley DB db_cxx.h)` \
-        cmake                 `# CacheLib (FastFloat install below)`
+        cmake                 `# CacheLib (FastFloat install below)` \
+        libbz2-dev liblzma-dev libcurl4-openssl-dev libboost-dev libtbb-dev \
+        gawk ruby git-lfs openjdk-17-jdk-headless `# genomics/`
+    sudo gem install yaggo    # Jellyfish: generates its option parsers
 
     # CacheLib: folly needs FastFloat, which jammy doesn't package and CacheLib's
     # contrib/build.sh doesn't build. Header-only, so install the submodule into
@@ -299,6 +307,48 @@ build_minimap2() {
     cd "$ROOT/minimap2"
     git -c url."git@github.com:".insteadOf="https://github.com/" \
         submodule update --init --recursive
+}
+
+# genomics/: memory-study tools, pinned to the commits profiled in ExperimentDashboard (2026_12_14 to 2026_12_20 tabs).
+build_spades()   { cd "$ROOT/genomics/spades"; PREFIX="$PWD/install" ./spades_compile.sh -j"$J"; }
+build_megahit()  { cd "$ROOT/genomics/megahit"; cmake -S . -B build -DCMAKE_BUILD_TYPE=Release; make -C build -j"$J"; }
+build_velvet()   { make -C "$ROOT/genomics/velvet" MAXKMERLENGTH=63 OPENMP=1; }
+build_canu()     { make -C "$ROOT/genomics/canu/src" -j"$J"; }
+build_flye()     { make -C "$ROOT/genomics/Flye" -j1; }    # its makefile races with -j
+build_hifiasm()  { make -C "$ROOT/genomics/hifiasm" -j"$J"; }
+build_trinity()  { make -C "$ROOT/genomics/trinityrnaseq" -j"$J"; }    # needs jellyfish and samtools on PATH to run
+build_kmc()      { make -C "$ROOT/genomics/KMC" -j"$J" kmc kmc_dump kmc_tools; }    # the Python bindings do not build
+build_bwa()      { make -C "$ROOT/genomics/bwa" -j"$J"; }
+build_bwa_mem2() { make -C "$ROOT/genomics/bwa-mem2" -j"$J" arch=native; }
+build_jellyfish() {
+    cd "$ROOT/genomics/Jellyfish"
+    autoreconf -i
+    ./configure --prefix="$PWD/install"
+    make -j"$J"
+    make install
+}
+build_samtools() {    # links against the sibling htslib
+    cd "$ROOT/genomics/htslib"
+    autoreconf -i
+    ./configure
+    make -j"$J"
+    cd ../samtools
+    autoheader
+    autoconf -Wno-syntax
+    ./configure
+    make -j"$J"
+}
+build_gatk() {
+    cd "$ROOT/genomics/gatk"
+    git lfs install --local
+    # git-lfs does not apply the prereqs' HTTPS-to-SSH rewrite, so fetch over public HTTPS
+    git config lfs.url https://github.com/broadinstitute/gatk.git/info/lfs
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew localJar
+}
+build_verkko() {    # the bioconda build that was profiled; genomics/verkko is the same release's source
+    local conda="$HOME/miniconda3/bin/conda"
+    [[ -x "$HOME/miniconda3/envs/verkko/bin/verkko" ]] && return 0
+    "$conda" create -y -n verkko --override-channels -c conda-forge -c bioconda --strict-channel-priority verkko=2.3.2
 }
 
 # SPEC CPU2017: copies a SPEC install locally, writes a clean (non-XRay) -O3 gcc
@@ -472,6 +522,7 @@ run_job xsbench    build_xsbench
 run_job btree      build_btree
 run_job npb        build_npb
 run_job minimap2   build_minimap2
+for _job in "${GENOMICS[@]}"; do run_job "$_job" "build_$_job"; done
 run_job spec       build_spec
 run_job spec2026   build_spec2026
 

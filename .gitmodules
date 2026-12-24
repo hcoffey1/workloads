@@ -73,3 +73,63 @@
 [submodule "mitosis-workload-btree"]
 	path = mitosis-workload-btree
 	url = git@github.com:hcoffey1/mitosis-workload-btree.git
+[submodule "genomics/spades"]
+	path = genomics/spades
+	url = git@github.com:ablab/spades.git
+	shallow = true
+[submodule "genomics/megahit"]
+	path = genomics/megahit
+	url = git@github.com:voutcn/megahit.git
+	shallow = true
+[submodule "genomics/velvet"]
+	path = genomics/velvet
+	url = git@github.com:dzerbino/velvet.git
+	shallow = true
+[submodule "genomics/canu"]
+	path = genomics/canu
+	url = git@github.com:marbl/canu.git
+	shallow = true
+[submodule "genomics/Flye"]
+	path = genomics/Flye
+	url = git@github.com:mikolmogorov/Flye.git
+	shallow = true
+[submodule "genomics/hifiasm"]
+	path = genomics/hifiasm
+	url = git@github.com:chhylp123/hifiasm.git
+	shallow = true
+[submodule "genomics/trinityrnaseq"]
+	path = genomics/trinityrnaseq
+	url = git@github.com:trinityrnaseq/trinityrnaseq.git
+	shallow = true
+[submodule "genomics/Jellyfish"]
+	path = genomics/Jellyfish
+	url = git@github.com:gmarcais/Jellyfish.git
+	shallow = true
+[submodule "genomics/KMC"]
+	path = genomics/KMC
+	url = git@github.com:refresh-bio/KMC.git
+	shallow = true
+[submodule "genomics/bwa"]
+	path = genomics/bwa
+	url = git@github.com:lh3/bwa.git
+	shallow = true
+[submodule "genomics/bwa-mem2"]
+	path = genomics/bwa-mem2
+	url = git@github.com:bwa-mem2/bwa-mem2.git
+	shallow = true
+[submodule "genomics/htslib"]
+	path = genomics/htslib
+	url = git@github.com:samtools/htslib.git
+	shallow = true
+[submodule "genomics/samtools"]
+	path = genomics/samtools
+	url = git@github.com:samtools/samtools.git
+	shallow = true
+[submodule "genomics/gatk"]
+	path = genomics/gatk
+	url = git@github.com:broadinstitute/gatk.git
+	shallow = true
+[submodule "genomics/verkko"]
+	path = genomics/verkko
+	url = git@github.com:marbl/verkko.git
+	shallow = true

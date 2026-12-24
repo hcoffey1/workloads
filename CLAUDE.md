@@ -65,6 +65,10 @@ Two instrumentation backends controlled by `-i`:
 
 The harness supports interposing a memory allocation policy via `LD_PRELOAD` through the `HEMEMPOL` environment variable (points to a `libhemem*.so`). The policy name is extracted from the `.so` filename and embedded in output filenames. Set `DRAMSIZE` to control the DRAM size budget passed to the policy.
 
+### Genomics tools
+
+`genomics/` holds the genome assembly, k-mer counting and alignment tools from the memory-donor study, as submodules pinned to the commits that were profiled. Build with `./setup.sh genomics` (or one tool, e.g. `./setup.sh spades`); For Verkko that installs the conda package that was profiled (v2.3.2); `genomics/verkko` is the same release's source, not built. `minimap2` is the existing top-level submodule. They have no `run.sh` suite yet: inputs and commands are in ExperimentDashboard, `experiments/2026_12_15_genomics_vm/workloads.sh`.
+
 ### Patches
 
 `patches/` contains the `silo.patch` git patch that must be applied before building the `silo` submodule. `setup.sh` applies it automatically; apply individually with `git apply ../../patches/silo.patch` from within the `silo/silo` directory.
