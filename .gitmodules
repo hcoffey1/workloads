@@ -133,3 +133,7 @@
 	path = genomics/verkko
 	url = git@github.com:marbl/verkko.git
 	shallow = true
+[submodule "neuro/SLANTbrainSeg"]
+	path = neuro/SLANTbrainSeg
+	url = git@github.com:MASILab/SLANTbrainSeg.git
+	shallow = true

@@ -351,6 +351,21 @@ build_verkko() {    # the bioconda build that was profiled; genomics/verkko is t
     "$conda" create -y -n verkko --override-channels -c conda-forge -c bioconda --strict-channel-priority verkko=2.3.2
 }
 
+# neuro/: SLANT-27 runs from its authors' CPU container (7.6 GB unpacked), pinned to the image that was profiled.
+build_slant() {
+    local env="$HOME/miniconda3/envs/apptainer" img="$ROOT/neuro/slant_cpu"
+    [[ -x "$env/bin/apptainer" ]] ||
+        "$HOME/miniconda3/bin/conda" create -y -n apptainer --override-channels -c conda-forge apptainer=1.6.0
+    [[ -d "$img" ]] && return 0
+    export PATH="$env/bin:$PATH" APPTAINER_TMPDIR="$ROOT/neuro/tmp" APPTAINER_CACHEDIR="$ROOT/neuro/tmp/cache"
+    mkdir -p "$APPTAINER_CACHEDIR"
+    # build under another name, so an interrupted build is not taken for a finished one
+    apptainer build --force --sandbox "$img.partial" \
+        docker://masidocker/public@sha256:e76687422e2aadf3ab2ff329eb1829b9dbbf6440e8f1569cecf5bf8fe8ec0462
+    mv "$img.partial" "$img"
+    rm -rf "$ROOT/neuro/tmp"
+}
+
 # SPEC CPU2017: copies a SPEC install locally, writes a clean (non-XRay) -O3 gcc
 # config, then builds and stages refrate run dirs for the memory-intensive
 # subset used by scripts/workloads/spec.sh. Heavy (~9GB copy + compile). Returns
@@ -523,6 +538,7 @@ run_job btree      build_btree
 run_job npb        build_npb
 run_job minimap2   build_minimap2
 for _job in "${GENOMICS[@]}"; do run_job "$_job" "build_$_job"; done
+run_job slant      build_slant
 run_job spec       build_spec
 run_job spec2026   build_spec2026
 

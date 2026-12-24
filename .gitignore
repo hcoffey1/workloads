@@ -67,3 +67,7 @@ ogb/dataset
 setup_logs
 smoke_results/
 smoke_results.out
+
+# SLANT container (./setup.sh slant)
+neuro/slant_cpu*/
+neuro/tmp/
