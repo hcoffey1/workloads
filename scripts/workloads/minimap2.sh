@@ -133,7 +133,8 @@ config_minimap2(){
     local workload="$2"
     
     # Configuration for minimap2 alignment
-    # Dataset options: "test", "ont-ultralong", "illumina-short"
+    # Dataset options: "test", "ont-ultralong", "illumina-short", "hg002-15m" (also `-w 15m`)
+    if [[ "$workload" == 15m ]]; then MINIMAP2_DATASET=hg002-15m; MINIMAP2_THREADS="${MINIMAP2_THREADS:-32}"; fi
     MINIMAP2_DATASET="${MINIMAP2_DATASET:-test}"
     MINIMAP2_THREADS="${MINIMAP2_THREADS:-8}"
     
@@ -189,9 +190,19 @@ config_minimap2(){
             echo "Expected time: 30min-2 hours depending on system"
             ;;
             
+        "hg002-15m")    # the size from the genomics memory study, ~15 min at 32 threads
+            source "$CUR_PATH/scripts/genomics_common.sh"
+            mkdir -p "$GDATA"
+            genomics_pairs hg002 "${MM2_PAIRS:-23000000}"
+            MINIMAP2_QUERY="$R1 $R2"
+            genomics_ref GRCh38
+            MINIMAP2_REFERENCE="$OUT"
+            MINIMAP2_PRESET="sr"
+            ;;
+
         *)
             echo "ERROR: Unknown dataset '$MINIMAP2_DATASET'"
-            echo "Valid options: test, ont-ultralong, illumina-short"
+            echo "Valid options: test, ont-ultralong, illumina-short, hg002-15m"
             return 1
             ;;
     esac

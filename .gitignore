@@ -71,3 +71,6 @@ smoke_results.out
 # SLANT container (./setup.sh slant)
 neuro/slant_cpu*/
 neuro/tmp/
+
+# genomics inputs
+genomics/data/

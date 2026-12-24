@@ -67,11 +67,11 @@ The harness supports interposing a memory allocation policy via `LD_PRELOAD` thr
 
 ### Genomics tools
 
-`genomics/` holds the genome assembly, k-mer counting and alignment tools from the memory-donor study, as submodules pinned to the commits that were profiled. Build with `./setup.sh genomics` (or one tool, e.g. `./setup.sh spades`); For Verkko that installs the conda package that was profiled (v2.3.2); `genomics/verkko` is the same release's source, not built. `minimap2` is the existing top-level submodule. They have no `run.sh` suite yet: inputs and commands are in ExperimentDashboard, `experiments/2026_12_15_genomics_vm/workloads.sh`.
+`genomics/` holds the genome assembly, k-mer counting and alignment tools from the memory-donor study, as submodules pinned to the commits that were profiled. Build with `./setup.sh genomics` (or one tool, e.g. `./setup.sh spades`); for Verkko that installs the conda package that was profiled (v2.3.2); `genomics/verkko` is the same release's source, not built. `minimap2` is the existing top-level submodule. Each tool is a `run.sh` suite whose workload name is the run length (`-w 15m` or `-w 1h`); see `genomics/README.md`. Shared input and launch code: `scripts/genomics_common.sh`.
 
 ### Neuroimaging
 
-`neuro/SLANTbrainSeg` is the source of SLANT-27 (brain MRI segmentation, CPU PyTorch). It runs from its authors' container: `./setup.sh slant` unpacks the profiled image to `neuro/slant_cpu`. Test scan: `model_zoo/SLANT_nifti_cpu/input_dir/NIFTI/test_volume.nii.gz` in the submodule; one scan takes about 2 h and peaks at 46 GB. No `run.sh` suite yet; the run command is the `slant` entry in the same `workloads.sh`.
+`neuro/SLANTbrainSeg` is the source of SLANT-27 (brain MRI segmentation, CPU PyTorch). It runs from its authors' container: `./setup.sh slant` unpacks the profiled image to `neuro/slant_cpu`. Test scan: `model_zoo/SLANT_nifti_cpu/input_dir/NIFTI/test_volume.nii.gz` in the submodule; one scan takes about 2 h and peaks at 46 GB. Run with `./run.sh -b slant -w 1scan`.
 
 ### Patches
 
